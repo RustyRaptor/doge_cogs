@@ -175,7 +175,7 @@ release/torrent names. ARR subsequently searches its configured indexers under
 the chosen quality/custom-format profile. Existing movies show status without
 being added or searched again. TV choices update shared season retention as
 described below. A successful
-request means ARR accepted it, not that a matching release was found or imported.
+request means ARR accepted it, not that a matching release was found or imported. After a new request imports and Jellyfin indexes its files, Dogebot automatically queues the movie or requested season into the VPS cache. The completion message reports the cache result. Existing cache size and file limits still apply.
 The existing RDTC download/import/NFO/Jellyfin integration handles subsequent work.
 
 Owner configuration uses Red's shared API-token stores `radarr` and `sonarr`:

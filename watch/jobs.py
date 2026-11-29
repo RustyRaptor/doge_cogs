@@ -8,6 +8,7 @@ import os
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from functools import partial
+from hashlib import sha256
 from typing import TYPE_CHECKING, Any, cast
 
 import discord
@@ -165,7 +166,7 @@ class Jobs:
                                 if job["kind"] == "playlist":
                                         await self._music(key, job)
                                 else:
-                                        await self._media(job)
+                                        await self._media(key, job)
                         except PermissionError:
                                 job["stage"] = "cancelled"
                         except PreloadError as exc:
@@ -350,7 +351,7 @@ class Jobs:
                 await self.save(key, job)
                 return str(match.get("title", "album"))
 
-        async def _media(self, job: dict[str, Any]) -> None:
+        async def _media(self, key: str, job: dict[str, Any]) -> None:
                 """Check imported files rather than an empty queue."""
                 kind = job["kind"]
                 if kind == "preload":
@@ -358,6 +359,9 @@ class Jobs:
                         if is_finished(request):
                                 job["stage"] = "complete"
                                 job["result"] = request.status.value
+                        return
+                if job["stage"] == "warming":
+                        await self._warm_import(key, job)
                         return
                 field = "tmdbId" if kind == "movie" else "tvdbId"
                 title = await self.cog._existing_title(
@@ -367,7 +371,7 @@ class Jobs:
                         return
                 if kind == "movie":
                         if title.get("hasFile"):
-                                job["stage"] = "complete"
+                                await self._import_ready(key, job)
                         return
                 episodes = await self.cog._arr_call(
                         "tv", "episode", params={"seriesId": str(title["id"])}
@@ -379,7 +383,46 @@ class Jobs:
                         and self._aired(e)
                 ]
                 if selected and all(e.get("hasFile") for e in selected):
+                        if job.get("auto_warm"):
+                                job["imported_episodes"] = sorted(
+                                        e["episodeNumber"] for e in selected
+                                )
+                        await self._import_ready(key, job)
+
+        async def _import_ready(self, key: str, job: dict[str, Any]) -> None:
+                if not job.get("auto_warm"):
                         job["stage"] = "complete"
+                        return
+                job["stage"] = "warming"
+                job["imported_at"] = datetime.now(UTC).timestamp()
+                await self.save(key, job)
+                await self._warm_import(key, job)
+
+        async def _warm_import(self, key: str, job: dict[str, Any]) -> None:
+                request_id = job.get("preload_request_id")
+                if request_id is not None:
+                        request = await self.cog.fetch(request_id)
+                        if is_finished(request):
+                                job.update(
+                                        stage="complete",
+                                        cache_result=request.status.value,
+                                )
+                        return
+                if datetime.now(UTC).timestamp() - job["imported_at"] > 1800:
+                        job.update(stage="complete", cache_result="unavailable")
+                        return
+                note = (
+                        "auto-warm:"
+                        + sha256(f"{key}:{job['created']}".encode()).hexdigest()
+                )
+                request = await self.cog.queue_import_warmup(job, note)
+                if request is not None:
+                        job["preload_request_id"] = request.id
+                        if is_finished(request):
+                                job.update(
+                                        stage="complete",
+                                        cache_result=request.status.value,
+                                )
 
         @staticmethod
         def _aired(episode: dict[str, Any]) -> bool:
@@ -455,7 +498,17 @@ class Jobs:
                         if job["kind"] == "tv"
                         else ""
                 )
-                return f"**{title}**{season} is downloaded and imported."
+                reply = f"**{title}**{season} is downloaded and imported."
+                result = job.get("cache_result")
+                if result == "done":
+                        return reply + " The VPS cache is ready."
+                if result:
+                        return (
+                                reply
+                                + f" Cache warm-up: **{result}**."
+                                + " Use `d!watch` to retry."
+                        )
+                return reply
 
         async def finish_preload(
                 self,

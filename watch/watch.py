@@ -573,6 +573,91 @@ class Watch(commands.Cog):
                                 )
                         )
 
+        async def queue_import_warmup(
+                self, job: dict[str, Any], note: str
+        ) -> PreloadRequest | None:
+                """Queue the imported title identified by its provider ID."""
+                client = await self._client()
+                async with client as c:
+                        recent = _unwrap(
+                                await list_requests.asyncio_detailed(
+                                        client=c, limit=100
+                                )
+                        )
+                existing = next(
+                        (entry for entry in recent if entry.note == note), None
+                )
+                if existing is not None:
+                        return existing
+
+                async def tokens() -> dict[str, str]:
+                        return await self.bot.get_shared_api_tokens("jellyfin")
+
+                jf = Jellyfin(tokens)
+                movie = job["kind"] == "movie"
+                provider = "Tmdb" if movie else "Tvdb"
+                catalogue = await jf.call(
+                        "Items",
+                        params={
+                                "IncludeItemTypes": "Movie"
+                                if movie
+                                else "Series",
+                                "Recursive": "true",
+                                "SearchTerm": job["title"],
+                                "Fields": "Path,ProviderIds",
+                                "Limit": "100",
+                        },
+                )
+                items = [
+                        item
+                        for item in catalogue.get("Items", [])
+                        if item.get("Path")
+                        and str(item.get("ProviderIds", {}).get(provider))
+                        == str(job["foreign_id"])
+                ]
+                if len(items) != 1:
+                        return None
+                item_id = items[0]["Id"]
+                body = CreateRequest(
+                        item_id=item_id,
+                        requested_by="discord:" + job["username"],
+                        note=note,
+                )
+                if not movie:
+                        season = job["season"]
+                        expected = set(job["imported_episodes"])
+                        index = await jf.call(
+                                f"Shows/{item_id}/Episodes",
+                                params={
+                                        "Season": str(season),
+                                        "Fields": "Path",
+                                },
+                        )
+                        indexed = {
+                                n
+                                for item in index.get("Items", [])
+                                if item.get("Path")
+                                and isinstance(
+                                        start := item.get("IndexNumber"), int
+                                )
+                                for n in range(
+                                        start,
+                                        (item.get("IndexNumberEnd") or start)
+                                        + 1,
+                                )
+                        }
+                        if not expected.issubset(indexed):
+                                return None
+                        body.season = season
+                        body.episodes = sorted(expected)
+                client = await self._client()
+                async with client as c:
+                        return _unwrap(
+                                await create_request.asyncio_detailed(
+                                        client=c, body=body
+                                )
+                        )
+
         async def fetch(self, request_id: int) -> PreloadRequest:
                 """Return a request with per-file progress."""
                 client = await self._client()
@@ -1309,6 +1394,7 @@ class Watch(commands.Cog):
                         "foreign_id": foreign_id,
                         "title": title["title"],
                 }
+                data["auto_warm"] = True
                 if kind == "tv":
                         data["season"] = season
                 await self.background().register(

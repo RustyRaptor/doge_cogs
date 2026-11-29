@@ -574,3 +574,48 @@ async def test_slow_music_import_does_not_delay_another_commands_completion(
                         finally:
                                 release.set()
                                 await task
+
+
+async def test_new_movie_waits_for_index_and_tracks_cache_after_restart(
+        config: Config,
+) -> None:
+        """Import and cache readiness are separate states."""
+        from unittest.mock import AsyncMock
+
+        from media_preload_client.models import RequestStatus
+
+        from watch.jobs import Jobs
+
+        queued = SimpleNamespace(id=71, status=RequestStatus.QUEUED)
+        done = SimpleNamespace(id=71, status=RequestStatus.DONE)
+        cog = SimpleNamespace(
+                config=config,
+                _existing_title=AsyncMock(return_value={"hasFile": True}),
+                queue_import_warmup=AsyncMock(side_effect=[None, queued]),
+                fetch=AsyncMock(return_value=done),
+        )
+        jobs = Jobs(cast("Any", cog))
+        persisted = AsyncMock()
+        jobs.save = persisted
+        job = {
+                "kind": "movie",
+                "foreign_id": 101,
+                "title": "Dune",
+                "created": 100,
+                "stage": "waiting",
+                "auto_warm": True,
+        }
+        await jobs._media("owner:movie:101", job)
+        assert job["stage"] == "warming"
+        assert "preload_request_id" not in job
+        persisted.assert_awaited_once()
+        await jobs._media("owner:movie:101", job)
+        assert job["preload_request_id"] == 71
+        assert (
+                cog.queue_import_warmup.await_args_list[0].args[1]
+                == cog.queue_import_warmup.await_args_list[1].args[1]
+        )
+        await jobs._media("owner:movie:101", job)
+        assert job["stage"] == "complete"
+        assert "VPS cache is ready" in Jobs.message(job)
+        cog.fetch.assert_awaited_once_with(71)
