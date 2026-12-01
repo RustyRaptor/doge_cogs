@@ -81,6 +81,8 @@ class FakePreload:
 
         search_results: list[dict[str, Any]] = field(default_factory=list)
         requests: dict[int, dict[str, Any]] = field(default_factory=dict)
+        # When set, POST /v1/requests answers 400 with this problem text
+        create_refusal: str | None = None
         # Calls as (method, path, query, json body)
         calls: list[tuple[str, str, dict[str, str], Any]] = field(
                 default_factory=list
@@ -130,6 +132,10 @@ class FakePreload:
 
         async def _create(self, request: web.Request) -> web.Response:
                 body = await request.json()
+                if self.create_refusal is not None:
+                        return web.json_response(
+                                {"error": self.create_refusal}, status=400
+                        )
                 match = [
                         i
                         for i in self.search_results

@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import pytest
+from media_preload_client.models import MediaItem, MediaType
 from redbot.core import Config
 from watch_helpers import (
         TOKEN,
@@ -22,7 +23,7 @@ from watch_helpers import (
 )
 
 from watch.spec import EpisodeSpec
-from watch.watch import PreloadError, Watch
+from watch.watch import PreloadError, PreloadRefusedError, Watch
 
 
 class FakeBot:
@@ -113,6 +114,44 @@ async def test_api_errors_carry_the_api_message(cog: Watch) -> None:
         """A Problem response becomes a PreloadError with its message."""
         with pytest.raises(PreloadError, match="no such request"):
                 await cog.fetch(404)
+
+
+async def test_a_refusal_is_its_own_error(
+        cog: Watch, fake: FakePreload
+) -> None:
+        """A rejected request raises the refusal subclass, not a plain error."""
+        fake.search_results = [media_item("show", "She-Ra", kind="series")]
+        fake.create_refusal = "nothing to cache for She-Ra with those options"
+        item = MediaItem(
+                id="show",
+                name="She-Ra",
+                type_=MediaType.SERIES,
+                cacheable=True,
+        )
+        with pytest.raises(PreloadRefusedError, match="nothing to cache"):
+                await cog.create(item, None, cast("Any", FakeAuthor()), None)
+
+
+async def test_a_refusal_reason_reaches_the_person(
+        cog: Watch, fake: FakePreload
+) -> None:
+        """The service's reason is sent, not hidden behind download status."""
+        fake.create_refusal = "nothing to cache for She-Ra with those options"
+        item = MediaItem(
+                id="show",
+                name="She-Ra",
+                type_=MediaType.SERIES,
+                cacheable=True,
+        )
+        ctx = FakeContext()
+
+        await cog._start(  # noqa: SLF001 (the command path)
+                cast("Any", ctx), item, None
+        )
+
+        assert any(
+                "nothing to cache for She-Ra" in text for text in ctx.texts
+        ), ctx.texts
 
 
 async def test_wrong_token_is_reported(

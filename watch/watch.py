@@ -36,7 +36,7 @@ from redbot.core import Config, commands
 from redbot.core.bot import Red
 
 from .downloads import describe_downloads, normalized_title
-from .errors import PreloadError, SeasonError
+from .errors import PreloadError, PreloadRefusedError, SeasonError
 from .jellyfin import Jellyfin
 from .jobs import Jobs
 from .notify import completion_ping
@@ -73,7 +73,7 @@ RequestType = Literal["discord_deleted_user", "owner", "user", "user_strict"]
 def _unwrap(response: Response[Any]) -> Any:  # noqa: ANN401 (generated types)
         """Return a response's model, or raise with the API's error message."""
         if isinstance(response.parsed, Problem):
-                raise PreloadError(response.parsed.error)
+                raise PreloadRefusedError(response.parsed.error)
         if response.status_code >= 400 or response.parsed is None:  # noqa: PLR2004
                 msg = f"media-preload answered HTTP {response.status_code}"
                 raise PreloadError(msg)
@@ -743,6 +743,20 @@ class Watch(commands.Cog):
                                 item, spec, ctx.author, jellyfin_user
                         )
                 except (PreloadError, httpx.HTTPError) as exc:
+                        if isinstance(exc, PreloadRefusedError):
+                                # The service said exactly why (a season not in
+                                # the library yet, a size limit...). Say that
+                                # first, then add download context if any.
+                                await ctx.send(
+                                        f"Can't preload **{item.name}**: {exc}"
+                                )
+                                await self._show_download_status(
+                                        ctx,
+                                        item.name,
+                                        series_only=item.type_
+                                        == MediaType.SERIES,
+                                )
+                                return
                         if await self._show_download_status(
                                 ctx,
                                 item.name,
