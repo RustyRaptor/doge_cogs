@@ -1473,8 +1473,8 @@ async def test_match_picker_says_when_no_album_matches_the_artist(
                 message = "the picker must not appear without an artist match"
                 raise AssertionError(message)
 
-        async def no_credits(*_args: object) -> set[str]:
-                return set()
+        async def no_credits(*_args: object) -> list[dict[str, str]]:
+                return []
 
         monkeypatch.setattr(cog, "_arr_call", lookup)
         monkeypatch.setattr(cog, "_mb_track_albums", no_credits)
@@ -1510,9 +1510,9 @@ async def test_match_picker_uses_musicbrainz_track_credit_when_none_match(
 
         asked: dict[str, tuple[str, str]] = {}
 
-        async def mb(artist: str, title: str) -> set[str]:
+        async def mb(artist: str, title: str) -> list[dict[str, str]]:
                 asked["args"] = (artist, title)
-                return {"comp"}
+                return [{"id": "comp", "title": "Moonlight"}]
 
         seen: dict[str, list[tuple[str, str]]] = {}
 
@@ -1549,11 +1549,75 @@ async def test_musicbrainz_track_albums_are_cached_locally(
                         self, artist: str, title: str
                 ) -> object:
                         calls.append((artist, title))
-                        return [{"foreignAlbumId": "comp"}]
+                        return [
+                                {
+                                        "foreignAlbumId": "comp",
+                                        "title": "Reflections",
+                                }
+                        ]
 
         monkeypatch.setattr(watch_module, "MusicBrainz", FakeMusicBrainz)
         first = await cog._mb_track_albums("Azaleh", "Moonlight")
         second = await cog._mb_track_albums("Azaleh", "Moonlight")
-        assert first == {"comp"}
-        assert second == {"comp"}
+        assert first == [{"id": "comp", "title": "Reflections"}]
+        assert second == first
         assert calls == [("Azaleh", "Moonlight")]
+
+
+async def test_match_picker_looks_up_the_musicbrainz_album_title(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch an album whose title differs from the track title."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        track = {
+                "id": "7kRUsOsraSiY4fyDcu7Bnb",
+                "title": "Transcend",
+                "artist": "TWO LANES",
+                "duration": 200000,
+        }
+        terms: list[str] = []
+
+        async def lookup(
+                kind: str,
+                path: str,
+                *,
+                params: dict[str, str] | None = None,
+                **_kwargs: object,
+        ) -> object:
+                assert (kind, path) == ("music", "album/lookup")
+                term = (params or {}).get("term", "")
+                terms.append(term)
+                if term == "Transcend TWO LANES":
+                        return [
+                                {
+                                        "foreignAlbumId": "other",
+                                        "title": "Transcend",
+                                        "artist": {
+                                                "artistName": "Someone Else"
+                                        },
+                                }
+                        ]
+                return [
+                        {
+                                "foreignAlbumId": "rg-reflections",
+                                "title": "Reflections",
+                                "artist": {"artistName": "TWO LANES"},
+                        }
+                ]
+
+        async def mb(_artist: str, _title: str) -> list[dict[str, str]]:
+                return [{"id": "rg-reflections", "title": "Reflections"}]
+
+        async def choose(
+                _ctx: object, _text: str, options: list[tuple[str, str]]
+        ) -> str:
+                assert [value for value, _ in options] == ["rg-reflections"]
+                return "rg-reflections"
+
+        monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_mb_track_albums", mb)
+        monkeypatch.setattr(cog, "_download_choice", choose)
+        album = await cog._lidarr_album(cast("Any", ctx), track)
+        assert album is not None
+        assert album["foreignAlbumId"] == "rg-reflections"
+        assert terms == ["Transcend TWO LANES", "Reflections TWO LANES"]
