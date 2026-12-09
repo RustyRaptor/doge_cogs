@@ -457,10 +457,10 @@ class Jobs:
                                         " An earlier write needs verification."
                                         if job.get("mutation")
                                         else (
-                                                " Check `importplaylist "
-                                                "status` for tracks needing "
-                                                "review and `importplaylist "
-                                                "retry` to try them again."
+                                                " Run `importplaylist "
+                                                "resolve` to fix them one at "
+                                                "a time, or `importplaylist "
+                                                "status` to see what is left."
                                         )
                                 )
                                 return (

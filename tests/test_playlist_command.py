@@ -1092,3 +1092,311 @@ async def test_playlist_verify_is_owner_only(
         job = (await cog.config.pending_jobs())[key]
         assert job["mutation"] == "Jellyfin playlist create"
         assert any("Only the bot owner" in text for text in ctx.texts)
+
+
+def _reviewed_job(
+        *titles: str, name: str = "My mix", owner: int = 1
+) -> dict[str, Any]:
+        """Build a persisted import whose songs still need a decision."""
+        return {
+                "owner": owner,
+                "username": "doge",
+                "channel": 10,
+                "user_id": "user-1",
+                "kind": "playlist",
+                "name": name,
+                "stage": "attention",
+                "ready": 0,
+                "notified": True,
+                "partial": False,
+                "tracks": [
+                        {
+                                "id": f"id-{title}",
+                                "title": title,
+                                "artist": "Depeche Mode",
+                                "duration": 270186,
+                                "resolved": True,
+                                "review": "No unique artist/album match",
+                        }
+                        for title in titles
+                ],
+        }
+
+
+class FakeInteraction:
+        """Just enough of a component interaction to click a button."""
+
+        def __init__(self, user_id: int) -> None:
+                """Stand in for the clicking user."""
+                self.user = SimpleNamespace(id=user_id)
+                self.deferred = False
+                self.response = SimpleNamespace(
+                        defer=self._defer, send_message=self._send
+                )
+
+        async def _defer(self) -> None:
+                self.deferred = True
+
+        async def _send(self, *_args: object, **_kwargs: object) -> None:
+                return None
+
+
+def _button(view: Any, label: str) -> Any:  # noqa: ANN401
+        return next(
+                item
+                for item in view.children
+                if getattr(item, "label", None) == label
+        )
+
+
+async def test_track_card_view_reports_the_clicked_action() -> None:
+        """Catch a card button that never tells the review loop its choice."""
+        from watch.watch import TrackCardView
+
+        view = TrackCardView(cast("Any", SimpleNamespace(id=1)))
+        interaction = FakeInteraction(1)
+        await _button(view, "Skip song").callback(interaction)
+        assert view.action == "skip"
+        assert interaction.deferred is True
+        assert view.is_finished() is True
+
+
+async def test_track_card_view_refuses_another_user() -> None:
+        """Catch one member deciding another member's songs."""
+        from watch.watch import TrackCardView
+
+        view = TrackCardView(cast("Any", SimpleNamespace(id=1)))
+        interaction = FakeInteraction(2)
+        await _button(view, "Skip song").callback(interaction)
+        assert view.action is None
+        assert view.is_finished() is False
+
+
+async def test_resolve_walks_tracks_one_at_a_time(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a review that skips songs or stops after the first."""
+        from datetime import UTC, datetime
+
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        job = _reviewed_job("Halo", "Enjoy the Silence")
+        job["created"] = datetime.now(UTC).timestamp()
+        await cog.config.pending_jobs.set({key: job})
+
+        asked: list[str] = []
+
+        async def ask(
+                _ctx: object,
+                _message: object,
+                _job: dict[str, Any],
+                track: dict[str, Any],
+                _position: int,
+                _total: int,
+        ) -> str:
+                asked.append(str(track["title"]))
+                return "skip"
+
+        monkeypatch.setattr(cog, "_ask_track_action", ask)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        await asyncio.gather(*cog._pollers)
+        saved = (await cog.config.pending_jobs())[key]
+        assert asked == ["Halo", "Enjoy the Silence"]
+        assert all(track["skipped"] for track in saved["tracks"])
+        assert ctx.sent[0].edits, "the review card should be updated"
+        assert "decided" in str(ctx.sent[0].edits[-1]["content"])
+
+
+async def test_track_card_shows_song_and_reason(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a card that hides which song or why it needs review."""
+        from watch.watch import TrackCardView
+
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        job = _reviewed_job("Halo")
+        edits: list[dict[str, Any]] = []
+
+        class Card:
+                async def edit(self, **changes: Any) -> None:  # noqa: ANN401
+                        edits.append(changes)
+
+        async def timed_out(_self: object) -> bool:
+                return True
+
+        monkeypatch.setattr(TrackCardView, "wait", timed_out)
+        result = await cog._ask_track_action(
+                cast("Any", ctx),
+                Card(),
+                job,
+                job["tracks"][0],
+                1,
+                1,
+        )
+        assert result is None
+        content = str(edits[0]["content"])
+        assert "Halo" in content
+        assert "Depeche Mode" in content
+        assert "No unique artist/album match" in content
+        assert edits[0]["view"] is not None
+
+
+async def test_resolve_matches_an_album_from_the_card(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a Match choice that never reaches Lidarr."""
+        cog, ctx, edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        await cog.config.pending_jobs.set({key: _reviewed_job("Halo")})
+
+        async def ask(*_args: object) -> str:
+                return "match"
+
+        async def choose(
+                _ctx: object, _text: str, options: list[tuple[str, str]]
+        ) -> str:
+                assert ("mb-album", "Violator (?) · Depeche Mode") in options
+                return "mb-album"
+
+        monkeypatch.setattr(cog, "_ask_track_action", ask)
+        monkeypatch.setattr(cog, "_download_choice", choose)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        await asyncio.gather(*cog._pollers)
+        saved = (await cog.config.pending_jobs())[key]
+        assert saved["tracks"][0]["album_id"] == 7
+        assert "review" not in saved["tracks"][0]
+        assert edge.albums[0]["monitored"] is True
+        assert edge.searches == [[7]]
+
+
+async def test_resolve_fetches_from_youtube_from_the_card(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a YouTube choice that leaves the song unresolved."""
+        import watch.jobs as job_module
+
+        cog, ctx, edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        jellyfin_path = (
+                "/mnt/MediaDisk/Music/YouTube Imports/Depeche Mode/Halo.opus"
+        )
+        edge.path_items = {jellyfin_path: "yt-1"}
+        await cog.config.pending_jobs.set({key: _reviewed_job("Halo")})
+        monkeypatch.setenv("PLAYLIST_YOUTUBE_DIR", "/yt")
+        monkeypatch.setenv(
+                "PLAYLIST_YOUTUBE_JELLYFIN_DIR",
+                "/mnt/MediaDisk/Music/YouTube Imports",
+        )
+
+        class FakeYoutube:
+                def __init__(self, *_args: object, **_kwargs: object) -> None:
+                        pass
+
+                async def ready(self) -> str | None:
+                        return None
+
+                async def download(
+                        self, _url: str, _artist: str, _title: str
+                ) -> object:
+                        from pathlib import Path
+
+                        return Path("/yt/Depeche Mode/Halo.opus")
+
+        async def ask(*_args: object) -> str:
+                return "youtube"
+
+        async def pick(*_args: object) -> str:
+                return "https://youtu.be/dQw4w9WgXcQ"
+
+        monkeypatch.setattr(job_module, "Youtube", FakeYoutube)
+        monkeypatch.setattr(cog, "_ask_track_action", ask)
+        monkeypatch.setattr(cog, "_youtube_choice", pick)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        await asyncio.gather(*cog._pollers, return_exceptions=True)
+        saved = (await cog.config.pending_jobs())[key]
+        assert saved["tracks"][0]["item_id"] == "yt-1"
+        assert "review" not in saved["tracks"][0]
+        assert edge.scans == [jellyfin_path]
+
+
+async def test_resolve_pauses_and_resumes_where_it_left_off(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a pause that loses progress or a resume that restarts."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        await cog.config.pending_jobs.set(
+                {key: _reviewed_job("Halo", "Enjoy the Silence", "Policy")}
+        )
+        actions = iter(["skip", "pause"])
+
+        async def first(*_args: object) -> str:
+                return next(actions)
+
+        monkeypatch.setattr(cog, "_ask_track_action", first)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        saved = (await cog.config.pending_jobs())[key]
+        assert saved["tracks"][0]["skipped"] is True
+        assert "review" in saved["tracks"][1]
+        assert "review" in saved["tracks"][2]
+        assert "resolve" in str(ctx.sent[0].edits[-1]["content"])
+
+        resumed: list[str] = []
+
+        async def again(
+                _ctx: object,
+                _message: object,
+                _job: dict[str, Any],
+                track: dict[str, Any],
+                _position: int,
+                _total: int,
+        ) -> str:
+                resumed.append(str(track["title"]))
+                return "skip"
+
+        monkeypatch.setattr(cog, "_ask_track_action", again)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        saved = (await cog.config.pending_jobs())[key]
+        assert resumed == ["Enjoy the Silence", "Policy"]
+        assert all(track["skipped"] for track in saved["tracks"])
+
+
+async def test_resolve_without_review_songs_says_so(
+        playlist_command: CommandCase,
+) -> None:
+        """Catch starting a wizard with nothing to review."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        job = _reviewed_job("Halo")
+        job["tracks"][0].pop("review")
+        await cog.config.pending_jobs.set(
+                {"1:playlist:7kRUsOsraSiY4fyDcu7Bnb": job}
+        )
+        await Watch.playlist_resolve.callback(cog, ctx)
+        assert any("no songs" in text.lower() for text in ctx.texts)
+
+
+async def test_resolve_refuses_an_uncertain_write(
+        playlist_command: CommandCase,
+) -> None:
+        """Catch reviewing around a create whose acknowledgement was lost."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        job = _reviewed_job("Halo")
+        job["mutation"] = "Jellyfin playlist create"
+        await cog.config.pending_jobs.set(
+                {"1:playlist:7kRUsOsraSiY4fyDcu7Bnb": job}
+        )
+        await Watch.playlist_resolve.callback(cog, ctx)
+        assert any("verify" in text.lower() for text in ctx.texts)
+
+
+async def test_resolve_only_touches_the_callers_imports(
+        playlist_command: CommandCase,
+) -> None:
+        """Catch one person reviewing another person's songs."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        key = "2:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        await cog.config.pending_jobs.set({key: _reviewed_job("Halo", owner=2)})
+        await Watch.playlist_resolve.callback(cog, ctx)
+        saved = (await cog.config.pending_jobs())[key]
+        assert "review" in saved["tracks"][0]
+        assert any("no songs" in text.lower() for text in ctx.texts)

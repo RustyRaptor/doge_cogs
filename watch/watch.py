@@ -63,6 +63,7 @@ DEFAULT_URL = "http://host.containers.internal:8125"
 POLL_SECONDS = 10
 POLL_LIMIT_SECONDS = 3 * 3600
 VIEW_TIMEOUT = 120
+RESOLVE_TIMEOUT = 300
 
 # Who can run a command: a server member, or a user in DMs
 Person = discord.User | discord.Member
@@ -143,6 +144,15 @@ def review_summary(
         return lines
 
 
+def pending_review(job: dict[str, Any]) -> list[int]:
+        """Return indices of songs the requester still has to decide about."""
+        return [
+                index
+                for index, track in enumerate(job.get("tracks", []))
+                if track.get("review") and not track.get("skipped")
+        ]
+
+
 class OwnerView(discord.ui.View):
         """A view that only the user who ran the command can use."""
 
@@ -161,6 +171,66 @@ class OwnerView(discord.ui.View):
                         "This isn't your request.", ephemeral=True
                 )
                 return False
+
+
+class TrackCardView(OwnerView):
+        """Ask the requester how to handle one unresolved song."""
+
+        def __init__(self, author: Person) -> None:
+                """Offer one decision per button, usable once."""
+                super().__init__(author)
+                self.timeout = RESOLVE_TIMEOUT
+                self.action: str | None = None
+
+        @discord.ui.button(
+                label="Match album", style=discord.ButtonStyle.primary
+        )
+        async def match(
+                self,
+                interaction: discord.Interaction,
+                _button: discord.ui.Button["TrackCardView"],
+        ) -> None:
+                """Monitor the album the requester picks next."""
+                await self._choose(interaction, "match")
+
+        @discord.ui.button(
+                label="Use YouTube", style=discord.ButtonStyle.secondary
+        )
+        async def youtube(
+                self,
+                interaction: discord.Interaction,
+                _button: discord.ui.Button["TrackCardView"],
+        ) -> None:
+                """Fetch the song from a YouTube video instead."""
+                await self._choose(interaction, "youtube")
+
+        @discord.ui.button(label="Skip song", style=discord.ButtonStyle.danger)
+        async def skip(
+                self,
+                interaction: discord.Interaction,
+                _button: discord.ui.Button["TrackCardView"],
+        ) -> None:
+                """Leave the song out of the playlist for good."""
+                await self._choose(interaction, "skip")
+
+        @discord.ui.button(label="Pause", style=discord.ButtonStyle.secondary)
+        async def pause(
+                self,
+                interaction: discord.Interaction,
+                _button: discord.ui.Button["TrackCardView"],
+        ) -> None:
+                """Stop for now; the rest stays queued for review."""
+                await self._choose(interaction, "pause")
+
+        async def _choose(
+                self, interaction: discord.Interaction, action: str
+        ) -> None:
+                """Record one decision and close the card."""
+                if not await self.interaction_check(interaction):
+                        return
+                self.action = action
+                await interaction.response.defer()
+                self.stop()
 
 
 class DownloadSelect(discord.ui.Select["PickDownloadOption"]):
@@ -1572,6 +1642,256 @@ class Watch(commands.Cog):
                                 allowed_mentions=discord.AllowedMentions.none(),
                         )
 
+        async def _ask_track_action(
+                self,
+                ctx: commands.Context,
+                message: Any,  # noqa: ANN401 (a Discord message)
+                job: dict[str, Any],
+                track: dict[str, Any],
+                position: int,
+                total: int,
+        ) -> str | None:
+                """Show one song card and wait for the requester's choice."""
+                title = discord.utils.escape_markdown(
+                        str(track.get("title", "song"))
+                )
+                artist = discord.utils.escape_markdown(
+                        str(track.get("artist", "unknown artist"))
+                )
+                reason = discord.utils.escape_markdown(
+                        str(track.get("review", "needs review"))
+                )
+                name = discord.utils.escape_markdown(
+                        str(job.get("name", "playlist"))
+                )
+                left = len(pending_review(job))
+                view = TrackCardView(ctx.author)
+                await message.edit(
+                        content=(
+                                f"**{title}** by **{artist}** "
+                                f"(song {position}/{total} in **{name}**, "
+                                f"{left} left to review)\n"
+                                f"Why: {reason}\n"
+                                "Match a Lidarr album, fetch it from YouTube, "
+                                "or skip it. Pause to finish later with "
+                                f"`{ctx.clean_prefix}importplaylist resolve`."
+                        ),
+                        view=view,
+                        allowed_mentions=discord.AllowedMentions.none(),
+                )
+                if await view.wait():
+                        return None
+                return view.action
+
+        async def _apply_track_action(
+                self,
+                ctx: commands.Context,
+                key: str,
+                index: int,
+                track: dict[str, Any],
+                action: str,
+        ) -> bool:
+                """Carry out one decision and report whether it stuck."""
+                jobs = self.background()
+                title = discord.utils.escape_markdown(
+                        str(track.get("title", "song"))
+                )
+                none = discord.AllowedMentions.none()
+                if action == "skip":
+                        try:
+                                name = await jobs.skip(key, index)
+                        except (PreloadError, PermissionError) as exc:
+                                await ctx.send(
+                                        f"Couldn't skip **{title}**: {exc}",
+                                        allowed_mentions=none,
+                                )
+                                return False
+                        await ctx.send(
+                                f"Skipped **"
+                                f"{discord.utils.escape_markdown(name)}**; it "
+                                "won't be retried or counted again.",
+                                allowed_mentions=none,
+                        )
+                        return True
+                if action == "match":
+                        album = await self._lidarr_album(ctx, track)
+                        if album is None:
+                                return False
+                        try:
+                                name = await jobs.assign_album(
+                                        key, index, album
+                                )
+                        except (PreloadError, PermissionError) as exc:
+                                await ctx.send(
+                                        f"Couldn't assign that album: {exc}",
+                                        allowed_mentions=none,
+                                )
+                                return False
+                        await ctx.send(
+                                f"Monitoring **"
+                                f"{discord.utils.escape_markdown(name)}** in "
+                                f"Lidarr. **{title}** joins the playlist when "
+                                "it downloads.",
+                                allowed_mentions=none,
+                        )
+                        return True
+                problem = await jobs.youtube().ready()
+                if problem is not None:
+                        await ctx.send(
+                                "The YouTube fallback is not available: "
+                                f"{problem}. The song stays in review.",
+                                allowed_mentions=none,
+                        )
+                        return False
+                url = await self._youtube_choice(ctx, jobs, track)
+                if url is None:
+                        return False
+                await ctx.send(
+                        f"Downloading **{title}** from YouTube...",
+                        allowed_mentions=none,
+                )
+                await jobs.fetch_youtube(key, index, url)
+                return True
+
+        async def _resolve_session(
+                self, ctx: commands.Context, key: str
+        ) -> None:
+                """Walk the unresolved songs, one card at a time."""
+                jobs = self.background()
+                message = await ctx.send("Starting playlist review...")
+                decided = 0
+                while True:
+                        job = (await self.config.pending_jobs()).get(key)
+                        if not job:
+                                await message.edit(
+                                        content="That playlist import no "
+                                        "longer exists.",
+                                        view=None,
+                                )
+                                return
+                        if job.get("mutation"):
+                                await message.edit(
+                                        content="An earlier write needs owner "
+                                        "verification before reviewing. Use "
+                                        "`importplaylist verify`.",
+                                        view=None,
+                                )
+                                return
+                        pending = pending_review(job)
+                        if not pending:
+                                break
+                        index = pending[0]
+                        track = job["tracks"][index]
+                        action = await self._ask_track_action(
+                                ctx,
+                                message,
+                                job,
+                                track,
+                                index + 1,
+                                len(job["tracks"]),
+                        )
+                        if action is None:
+                                await message.edit(
+                                        content="Playlist review timed out. "
+                                        "Run "
+                                        f"`{ctx.clean_prefix}importplaylist "
+                                        "resolve` to pick up where you left "
+                                        "off.",
+                                        view=None,
+                                )
+                                return
+                        if action == "pause":
+                                await message.edit(
+                                        content=f"Paused after {decided} "
+                                        "decision(s). Run "
+                                        f"`{ctx.clean_prefix}importplaylist "
+                                        "resolve` to continue.",
+                                        view=None,
+                                )
+                                return
+                        if await self._apply_track_action(
+                                ctx, key, index, track, action
+                        ):
+                                decided += 1
+                name = discord.utils.escape_markdown(
+                        str(job.get("name", "playlist"))
+                )
+                await message.edit(
+                        content=f"Every song in **{name}** is decided. "
+                        "Updating the playlist now.",
+                        view=None,
+                )
+                self._spawn(jobs.run_once(key))
+
+        @playlist.command(name="resolve")
+        async def playlist_resolve(
+                self, ctx: commands.Context, *, target: str = ""
+        ) -> None:
+                """Resolve unresolved songs one at a time, resuming later."""
+                if not await self.can_download(ctx.author):
+                        await ctx.send(
+                                "Download permission is required; ask "
+                                "the owner to use `request allow`."
+                        )
+                        return
+                jobs = self.background()
+                needle = target.strip().casefold()
+                async with self.config.pending_jobs() as pending:
+                        own = [
+                                (key, job)
+                                for key, job in pending.items()
+                                if job.get("owner") == ctx.author.id
+                                and job.get("kind") == "playlist"
+                                and pending_review(job)
+                                and (
+                                        not needle
+                                        or needle
+                                        in str(job.get("name", "")).casefold()
+                                )
+                        ]
+                if not own:
+                        await ctx.send(
+                                f"No import matching `{target.strip()}` "
+                                "needs review."
+                                if needle
+                                else "No songs in your imports need review."
+                        )
+                        return
+                if len(own) > 1:
+                        options = []
+                        for key, job in own[:25]:
+                                label = discord.utils.escape_markdown(
+                                        str(job.get("name", "playlist"))
+                                )
+                                left = len(pending_review(job))
+                                options.append((key, f"{label} · {left} left"))
+                        pick = await self._download_choice(
+                                ctx, "Which import needs review?", options
+                        )
+                        if pick is None:
+                                return
+                        chosen = next(
+                                (job for key, job in own if key == pick),
+                                None,
+                        )
+                        if chosen is None:
+                                return
+                else:
+                        key, chosen = own[0]
+                if chosen.get("mutation"):
+                        await ctx.send(
+                                "An earlier write needs owner verification "
+                                "before reviewing. Use `importplaylist verify`."
+                        )
+                        return
+                if key in jobs.active:
+                        await ctx.send(
+                                "That import is still being checked; try "
+                                "again in a minute."
+                        )
+                        return
+                await self._resolve_session(ctx, key)
+
         @playlist.command(name="status")
         async def playlist_status(self, ctx: commands.Context) -> None:
                 """Show your imports and songs needing review."""
@@ -1624,6 +1944,11 @@ class Watch(commands.Cog):
                                 )
                 prefix = ctx.clean_prefix
                 hints = []
+                if needs_retry:
+                        hints.append(
+                                f"Use `{prefix}importplaylist resolve` to "
+                                "review songs one at a time."
+                        )
                 if needs_retry and missing:
                         hints.append(
                                 f"For artists MusicBrainz lacks, use "
