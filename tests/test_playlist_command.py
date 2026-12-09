@@ -1432,7 +1432,12 @@ async def test_match_picker_only_offers_albums_by_the_track_artist(
                 seen["options"] = options
                 return "mine"
 
+        async def never(*_args: object) -> set[str]:
+                message = "MusicBrainz must not run when Lidarr matches"
+                raise AssertionError(message)
+
         monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_mb_track_albums", never)
         monkeypatch.setattr(cog, "_download_choice", choose)
         album = await cog._lidarr_album(cast("Any", ctx), track)
         assert album is not None
@@ -1468,7 +1473,11 @@ async def test_match_picker_says_when_no_album_matches_the_artist(
                 message = "the picker must not appear without an artist match"
                 raise AssertionError(message)
 
+        async def no_credits(*_args: object) -> set[str]:
+                return set()
+
         monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_mb_track_albums", no_credits)
         monkeypatch.setattr(cog, "_download_choice", no_picker)
         album = await cog._lidarr_album(cast("Any", ctx), track)
         assert album is None
@@ -1476,3 +1485,75 @@ async def test_match_picker_says_when_no_album_matches_the_artist(
                 "no album" in text.lower() and "Azaleh" in text
                 for text in ctx.texts
         )
+
+
+async def test_match_picker_uses_musicbrainz_track_credit_when_none_match(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch missing a comp the track is credited on, not the album."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        track = {
+                "id": "7kRUsOsraSiY4fyDcu7Bnb",
+                "title": "Moonlight",
+                "artist": "Azaleh",
+                "duration": 200000,
+        }
+
+        async def lookup(*_args: object, **_kwargs: object) -> object:
+                return [
+                        {
+                                "foreignAlbumId": "comp",
+                                "title": "Moonlight",
+                                "artist": {"artistName": "Various Artists"},
+                        }
+                ]
+
+        asked: dict[str, tuple[str, str]] = {}
+
+        async def mb(artist: str, title: str) -> set[str]:
+                asked["args"] = (artist, title)
+                return {"comp"}
+
+        seen: dict[str, list[tuple[str, str]]] = {}
+
+        async def choose(
+                _ctx: object, _text: str, options: list[tuple[str, str]]
+        ) -> str:
+                seen["options"] = options
+                return "comp"
+
+        monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_mb_track_albums", mb)
+        monkeypatch.setattr(cog, "_download_choice", choose)
+        album = await cog._lidarr_album(cast("Any", ctx), track)
+        assert album is not None
+        assert album["foreignAlbumId"] == "comp"
+        assert asked["args"] == ("Azaleh", "Moonlight")
+        assert [value for value, _ in seen["options"]] == ["comp"]
+
+
+async def test_musicbrainz_track_albums_are_cached_locally(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch hitting MusicBrainz again for the same track."""
+        import watch.watch as watch_module
+
+        cog, _ctx, _edge, _channel, _bot = playlist_command
+        calls: list[tuple[str, str]] = []
+
+        class FakeMusicBrainz:
+                def __init__(self, *_args: object) -> None:
+                        pass
+
+                async def release_groups(
+                        self, artist: str, title: str
+                ) -> object:
+                        calls.append((artist, title))
+                        return [{"foreignAlbumId": "comp"}]
+
+        monkeypatch.setattr(watch_module, "MusicBrainz", FakeMusicBrainz)
+        first = await cog._mb_track_albums("Azaleh", "Moonlight")
+        second = await cog._mb_track_albums("Azaleh", "Moonlight")
+        assert first == {"comp"}
+        assert second == {"comp"}
+        assert calls == [("Azaleh", "Moonlight")]

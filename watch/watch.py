@@ -39,7 +39,8 @@ from .downloads import describe_downloads, normalized_title
 from .errors import PreloadError, PreloadRefusedError, SeasonError
 from .jellyfin import Jellyfin
 from .jobs import Jobs
-from .music import appears_on
+from .music import appears_on, normalized
+from .musicbrainz import MusicBrainz
 from .notify import completion_ping
 from .retention import SeasonPlan
 from .seasonal import SeasonManager
@@ -65,6 +66,10 @@ POLL_SECONDS = 10
 POLL_LIMIT_SECONDS = 3 * 3600
 VIEW_TIMEOUT = 120
 RESOLVE_TIMEOUT = 300
+# Cache MusicBrainz track-credit answers; empty answers expire sooner so a
+# transient outage does not stick for a month.
+MB_CACHE_SECONDS = 30 * 86400
+MB_EMPTY_CACHE_SECONDS = 6 * 3600
 
 # Who can run a command: a server member, or a user in DMs
 Person = discord.User | discord.Member
@@ -479,7 +484,10 @@ class Watch(commands.Cog):
                         download_allowed=False,
                         tv_seasons={},
                 )
-                self.config.register_global(season_retention_baseline=None)
+                self.config.register_global(
+                        season_retention_baseline=None,
+                        mb_track_albums={},
+                )
                 self._acquisition_lock = asyncio.Lock()
                 self._background: Jobs | None = None
                 self._command_runs: dict[int, tuple[float, int]] = {}
@@ -2064,6 +2072,44 @@ class Watch(commands.Cog):
                         ],
                 )
 
+        async def _mb_track_albums(self, artist: str, title: str) -> set[str]:
+                """Release groups whose album or track credit matches."""
+                if not artist.strip() or not title.strip():
+                        return set()
+                key = f"{normalized(artist)}|{normalized(title)}"
+                now = datetime.now(UTC).timestamp()
+                cache = await self.config.mb_track_albums()
+                entry = cache.get(key)
+                if isinstance(entry, dict):
+                        ids = {str(value) for value in entry.get("ids", [])}
+                        ttl = (
+                                MB_CACHE_SECONDS
+                                if ids
+                                else MB_EMPTY_CACHE_SECONDS
+                        )
+                        if now - float(entry.get("checked", 0)) < ttl:
+                                return ids
+                found: set[str] = set()
+                try:
+                        async with httpx.AsyncClient() as client:
+                                groups = await MusicBrainz(
+                                        client
+                                ).release_groups(artist, title)
+                        found = {
+                                str(group["foreignAlbumId"])
+                                for group in groups or []
+                                if isinstance(group, dict)
+                                and group.get("foreignAlbumId")
+                        }
+                except (httpx.HTTPError, ValueError, RuntimeError):
+                        return set()
+                async with self.config.mb_track_albums() as stored:
+                        stored[key] = {
+                                "ids": sorted(found),
+                                "checked": now,
+                        }
+                return found
+
         async def _lidarr_album(
                 self,
                 ctx: commands.Context,
@@ -2108,6 +2154,21 @@ class Watch(commands.Cog):
                                 albums.setdefault(
                                         album["foreignAlbumId"], album
                                 )
+                if not albums:
+                        credited = await self._mb_track_albums(
+                                str(track.get("artist", "")),
+                                str(track.get("title", "")),
+                        )
+                        for album in candidates or []:
+                                if (
+                                        isinstance(album, dict)
+                                        and album.get("foreignAlbumId")
+                                        in credited
+                                ):
+                                        albums.setdefault(
+                                                album["foreignAlbumId"],
+                                                album,
+                                        )
                 if not albums:
                         await ctx.send(
                                 f"Lidarr has no album by **{artist}** for "
