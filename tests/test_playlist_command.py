@@ -1710,3 +1710,48 @@ async def test_interrupted_youtube_downloads_return_to_review(
         row = saved["tracks"][0]
         assert "downloading" not in row
         assert row["review"] == "YouTube download interrupted"
+
+
+async def test_resolve_opens_the_playlist_the_user_picks(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch the picker opening a different import than the one chosen."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        first_key = "1:playlist:first"
+        second_key = "1:playlist:second"
+        await cog.config.pending_jobs.set(
+                {
+                        first_key: _reviewed_job("Halo", name="First mix"),
+                        second_key: _reviewed_job("Policy", name="Second mix"),
+                }
+        )
+        asked: list[str] = []
+
+        async def choose(
+                _ctx: object, _text: str, options: list[tuple[str, str]]
+        ) -> str:
+                assert {value for value, _ in options} == {
+                        first_key,
+                        second_key,
+                }
+                return first_key
+
+        async def ask(
+                _ctx: object,
+                _message: object,
+                job: dict[str, Any],
+                _track: dict[str, Any],
+                _position: int,
+                _total: int,
+        ) -> str:
+                asked.append(str(job.get("name")))
+                return "skip"
+
+        monkeypatch.setattr(cog, "_download_choice", choose)
+        monkeypatch.setattr(cog, "_ask_track_action", ask)
+        await Watch.playlist_resolve.callback(cog, ctx)
+        await asyncio.gather(*cog._pollers, return_exceptions=True)
+        saved = await cog.config.pending_jobs()
+        assert asked == ["First mix"]
+        assert saved[first_key]["tracks"][0]["skipped"] is True
+        assert "review" in saved[second_key]["tracks"][0]

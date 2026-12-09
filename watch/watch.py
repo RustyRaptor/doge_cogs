@@ -1888,23 +1888,28 @@ class Watch(commands.Cog):
                         return
                 if len(own) > 1:
                         options = []
-                        for key, job in own[:25]:
+                        for candidate_key, job in own[:25]:
                                 label = discord.utils.escape_markdown(
                                         str(job.get("name", "playlist"))
                                 )
                                 left = len(pending_review(job))
-                                options.append((key, f"{label} · {left} left"))
+                                options.append(
+                                        (
+                                                candidate_key,
+                                                f"{label} · {left} left",
+                                        )
+                                )
                         pick = await self._download_choice(
                                 ctx, "Which import needs review?", options
                         )
                         if pick is None:
                                 return
-                        chosen = next(
-                                (job for key, job in own if key == pick),
-                                None,
-                        )
-                        if chosen is None:
+                        matches = [
+                                (key, job) for key, job in own if key == pick
+                        ]
+                        if not matches:
                                 return
+                        key, chosen = matches[0]
                 else:
                         key, chosen = own[0]
                 if chosen.get("mutation"):
