@@ -43,21 +43,11 @@ def test_snapshot_keeps_playlist_order_and_marks_public_limits() -> None:
         }
 
         def page() -> str:
+                state = {"data": {"entity": entity}}
+                data = {"props": {"pageProps": {"state": state}}}
                 return (
                         '<script id="__NEXT_DATA__" type="application/json">'
-                        + json.dumps(
-                                {
-                                        "props": {
-                                                "pageProps": {
-                                                        "state": {
-                                                                "data": {
-                                                                        "entity": entity  # noqa: E501
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                }
-                        )
+                        + json.dumps(data)
                         + "</script>"
                 )
 
@@ -82,27 +72,15 @@ def test_album_pages_supply_metadata_without_guessing_a_recommendation() -> (
 
         from watch.spotify import parse_album, track_album
 
-        assert (
-                track_album(
-                        "<a "
-                        'href="https://open.spotify.com/album/WRONG">Other</a><meta name="music:album" content="https://open.spotify.com/album/45YmvYK4hB4CgQgTMuNRm8"/>'  # noqa: E501
-                )
-                == "45YmvYK4hB4CgQgTMuNRm8"
+        album = "https://open.spotify.com/album/45YmvYK4hB4CgQgTMuNRm8"
+        music = (
+                '<a href="https://open.spotify.com/album/WRONG">Other</a>'
+                f'<meta name="music:album" content="{album}"/>'
         )
-        data = {
-                "props": {
-                        "pageProps": {
-                                "state": {
-                                        "data": {
-                                                "entity": {
-                                                        "name": "Violator",
-                                                        "subtitle": "Depeche Mode",  # noqa: E501
-                                                }
-                                        }
-                                }
-                        }
-                }
-        }
+        assert track_album(music) == "45YmvYK4hB4CgQgTMuNRm8"
+        entity_data = {"name": "Violator", "subtitle": "Depeche Mode"}
+        state = {"data": {"entity": entity_data}}
+        data = {"props": {"pageProps": {"state": state}}}
         assert parse_album(
                 '<script id="__NEXT_DATA__" type="application/json">'
                 + json.dumps(data)
@@ -169,22 +147,12 @@ async def test_track_album_resolution_uses_only_explicit_public_metadata() -> (
                                 "name": "Violator",
                                 "subtitle": "Depeche Mode",
                         }
+                        state = {"data": {"entity": entity}}
+                        data = {"props": {"pageProps": {"state": state}}}
                         return httpx.Response(
                                 200,
                                 text='<script id="__NEXT_DATA__">'
-                                + json.dumps(
-                                        {
-                                                "props": {
-                                                        "pageProps": {
-                                                                "state": {
-                                                                        "data": {  # noqa: E501
-                                                                                "entity": entity  # noqa: E501
-                                                                        }
-                                                                }
-                                                        }
-                                                }
-                                        }
-                                )
+                                + json.dumps(data)
                                 + "</script>",
                         )
                 return httpx.Response(404)

@@ -12,6 +12,8 @@ from watch_helpers import FakeContext, preload_request
 
 from watch.watch import Watch
 
+AIR_DATE = "2020-01-01T00:00:00Z"
+
 
 @dataclass
 class Notifications:
@@ -109,12 +111,12 @@ async def test_season_completion_uses_only_the_requested_season(
                                         {
                                                 "seasonNumber": 1,
                                                 "hasFile": False,
-                                                "airDateUtc": "2020-01-01T00:00:00Z",  # noqa: E501
+                                                "airDateUtc": AIR_DATE,
                                         },
                                         {
                                                 "seasonNumber": 2,
                                                 "hasFile": ready[0],
-                                                "airDateUtc": "2020-01-01T00:00:00Z",  # noqa: E501
+                                                "airDateUtc": AIR_DATE,
                                         },
                                 ]
                         )

@@ -53,6 +53,16 @@ On 2026-11-09 pip put anyio 4.16 in lib, which needs typing_extensions 4.16; Red
 (`DOGEBOT_RED_IMAGE=localhost/dogebot-red:pre-constraint-2026-11-09`), 20 watch tests fail with the production
 error; against the current image they pass.
 
+## Suppressions
+
+Prefer fixing the lint or type finding over suppressing it. When a suppression is
+genuinely needed, add the smallest directive (`# noqa: RULE`) and record it in
+`.suppression-approvals.json` with `path`, `line`, `directive`, `reason` and who
+approved it, then rerun `mise run check`. The shared quality gate blocks new
+suppressions by default; the manifest is the only way a reviewed one is allowed.
+The manifest is empty today: legacy `# noqa` comments predate the gate and are
+left alone, and new findings are fixed rather than suppressed.
+
 ## Before you push
 
 ```sh

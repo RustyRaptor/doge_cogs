@@ -1,21 +1,21 @@
 # Dev tools and tasks. Python and its dependencies are managed by uv.
 [tools]
-uv = "0.13"
+uv = "0.13.10"
 
 [tasks.sync]
-run = "uv sync"
+run = "uv sync --locked"
 
 [tasks.fmt]
-run = ["uv run ruff format doge_alignment watch tests", "uv run ruff check --fix doge_alignment watch tests"]
+run = ["uv run --locked ruff format doge_alignment watch tests", "uv run --locked ruff check --fix doge_alignment watch tests"]
 
 [tasks.lint]
-run = ["uv run ruff format --check doge_alignment watch tests", "uv run ruff check doge_alignment watch tests"]
+run = ["uv run --locked ruff format --check doge_alignment watch tests", "uv run --locked ruff check doge_alignment watch tests"]
 
 [tasks.typecheck]
-run = "uv run ty check"
+run = "uv run --locked ty check"
 
 [tasks.test]
-run = "uv run pytest"
+run = "uv run --locked pytest"
 
 [tasks.test-container]
 description = "Run the tests inside dogebot's Red image on yveltal (its ImageMagick, fonts and Wand)"

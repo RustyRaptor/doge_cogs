@@ -305,6 +305,10 @@ async def test_another_artists_album_is_never_monitored(
         class Tribute(MusicEdge):
                 async def arr(self, request: web.Request) -> web.Response:
                         if request.path.endswith("/album/lookup"):
+                                artist = {
+                                        "artistName": "Tribute",
+                                        "foreignArtistId": "other",
+                                }
                                 return web.json_response(
                                         [
                                                 {
@@ -312,10 +316,7 @@ async def test_another_artists_album_is_never_monitored(
                                                         "foreignAlbumId": (
                                                                 "tribute"
                                                         ),
-                                                        "artist": {
-                                                                "artistName": "Tribute",  # noqa: E501
-                                                                "foreignArtistId": "other",  # noqa: E501
-                                                        },
+                                                        "artist": artist,
                                                         "releases": [],
                                                         "images": [],
                                                 }

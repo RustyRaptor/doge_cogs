@@ -14,6 +14,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from redbot.core import Config
 
+DEPECHE_ARTIST = {
+        "artistName": "Depeche Mode",
+        "foreignArtistId": "mb-artist",
+}
+
 
 @dataclass
 class MusicEdge:
@@ -114,10 +119,7 @@ class MusicEdge:
                                         {
                                                 "title": "Violator",
                                                 "foreignAlbumId": "mb-album",
-                                                "artist": {
-                                                        "artistName": "Depeche Mode",  # noqa: E501
-                                                        "foreignArtistId": "mb-artist",  # noqa: E501
-                                                },
+                                                "artist": DEPECHE_ARTIST,
                                                 "releases": [],
                                                 "images": [],
                                         }
@@ -173,20 +175,9 @@ def public_page(request: httpx.Request) -> httpx.Response:
                         ),
                 )
         if request.url.path == "/embed/album/45YmvYK4hB4CgQgTMuNRm8":
-                data = {
-                        "props": {
-                                "pageProps": {
-                                        "state": {
-                                                "data": {
-                                                        "entity": {
-                                                                "name": "Violator",  # noqa: E501
-                                                                "subtitle": "Depeche Mode",  # noqa: E501
-                                                        }
-                                                }
-                                        }
-                                }
-                        }
-                }
+                entity = {"name": "Violator", "subtitle": "Depeche Mode"}
+                state = {"data": {"entity": entity}}
+                data = {"props": {"pageProps": {"state": state}}}
                 return httpx.Response(
                         200,
                         text='<script id="__NEXT_DATA__">'

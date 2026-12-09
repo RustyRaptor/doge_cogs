@@ -50,17 +50,12 @@ async def playlist_command(
         class Edge(MusicEdge):
                 async def http(self, request: web.Request) -> web.Response:
                         if request.path == "/Users":
-                                return web.json_response(
-                                        [
-                                                {
-                                                        "Id": "user-1",
-                                                        "Name": "doge",
-                                                        "Policy": {
-                                                                "IsDisabled": False  # noqa: E501
-                                                        },
-                                                }
-                                        ]
-                                )
+                                user = {
+                                        "Id": "user-1",
+                                        "Name": "doge",
+                                        "Policy": {"IsDisabled": False},
+                                }
+                                return web.json_response([user])
                         return await super().http(request)
 
         edge = Edge(ready={"Halo", "Enjoy the Silence"})
