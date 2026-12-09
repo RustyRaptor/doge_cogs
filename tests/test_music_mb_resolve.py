@@ -2,6 +2,8 @@
 
 from typing import Any, cast
 
+import pytest
+
 
 def album_row(
         album_id: int,
@@ -271,20 +273,65 @@ async def test_the_catalog_fallback_stops_after_the_ranked_cap() -> None:
         assert arr.lookups == ["rg-album", "rg-comp", "rg-live"]
 
 
-async def test_an_unreachable_musicbrainz_keeps_the_old_answer() -> None:
-        """A MusicBrainz outage must not fail the import."""
+async def test_an_unreachable_musicbrainz_defers_the_track() -> None:
+        """An outage retries later instead of recording a wrong answer."""
+        from watch.errors import PreloadError
+
         arr = FakeArr([])
         brainz = FakeBrainz([], broken=True)
         engine = await engine_with(arr, brainz)
 
+        with pytest.raises(PreloadError):
+                await engine._album(
+                        {"artist_checks": {}},
+                        {"title": "Wake Me Up", "artist": "Avicii"},
+                )
+
+        assert arr.added == []
+
+
+async def test_the_artists_own_album_beats_a_playlist_with_the_track() -> None:
+        """A playlist crediting the track must not crowd out the album."""
+        playlist = album_row(
+                5,
+                "scarf season",
+                "Album",
+                "rg-playlist",
+                artist="Various Artists",
+        )
+        own = album_row(6, "GUTS", "Album", "rg-guts", artist="Olivia Rodrigo")
+        arr = FakeArr([], {"rg-playlist": playlist, "rg-guts": own})
+        brainz = FakeBrainz(
+                [
+                        {
+                                **group_row(
+                                        "rg-playlist",
+                                        "scarf season",
+                                        "Album",
+                                        ["vampire"],
+                                ),
+                                "artist": {"artistName": "Various Artists"},
+                                "trackArtist": "Olivia Rodrigo",
+                        },
+                        {
+                                **group_row(
+                                        "rg-guts", "GUTS", "Album", ["vampire"]
+                                ),
+                                "artist": {"artistName": "Olivia Rodrigo"},
+                                "trackArtist": "Olivia Rodrigo",
+                        },
+                ]
+        )
+        engine = await engine_with(arr, brainz)
+
         album_id, reason = await engine._album(
                 {"artist_checks": {}},
-                {"title": "Wake Me Up", "artist": "Avicii"},
+                {"title": "vampire", "artist": "Olivia Rodrigo"},
         )
 
-        assert album_id is None
-        assert reason == "No unique artist/album match"
-        assert arr.added == []
+        assert reason == ""
+        assert album_id == 6
+        assert arr.lookups[0] == "rg-guts"
 
 
 async def test_a_group_the_artist_does_not_own_is_not_resolved() -> None:

@@ -117,6 +117,35 @@ def release_rank(album: dict[str, Any]) -> tuple[int, int]:
         return (order, derivative)
 
 
+def album_artist_matches(artist: str, album: dict[str, Any]) -> bool:
+        """Say whether the album itself is credited to the artist.
+
+        A playlist or compilation credits the track to the artist but the
+        release to its curator, so it ranks below the artist's own album of
+        the same release type.
+        """
+        name = (album.get("artist") or {}).get("artistName", "")
+        return bool(artist_credits(name) & artist_credits(artist))
+
+
+def ordered_groups(
+        artist: str, groups: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+        """Rank release groups, preferring the artist's own edition.
+
+        Release type decides first. Within one type, an album credited to the
+        artist outranks a playlist that merely contains the track, which
+        otherwise crowds the artist's own album out of the lookup cap.
+        """
+        return sorted(
+                groups,
+                key=lambda group: (
+                        *release_rank(group),
+                        0 if album_artist_matches(artist, group) else 1,
+                ),
+        )
+
+
 # The catalog fallback costs one lookup per candidate, so it stops after the
 # few best-ranked release groups. More than that is a catalogue problem, not a
 # missing album, and the requester reviews it instead.
@@ -274,8 +303,12 @@ class MusicImporter:
 
         async def _groups(
                 self, artist: str, title: str
-        ) -> list[dict[str, Any]]:
-                """Ask MusicBrainz without letting its failure reach the job."""
+        ) -> list[dict[str, Any]] | None:
+                """Ask MusicBrainz; `None` means the answer is unavailable.
+
+                An outage must not look like "no album exists": the caller
+                retries the track instead of recording a wrong answer.
+                """
                 if self.musicbrainz is None:
                         return []
                 try:
@@ -283,7 +316,7 @@ class MusicImporter:
                                 artist, title
                         )
                 except (httpx.HTTPError, ValueError, RuntimeError):
-                        return []
+                        return None
                 return [
                         group
                         for group in groups or []
@@ -293,10 +326,10 @@ class MusicImporter:
                 ]
 
         async def _catalog_album(
-                self, groups: list[dict[str, Any]]
+                self, artist: str, groups: list[dict[str, Any]]
         ) -> dict[str, Any] | None:
                 """Find the release group MusicBrainz named in the catalog."""
-                for group in sorted(groups, key=release_rank)[
+                for group in ordered_groups(artist, groups)[
                         :MAX_RELEASE_GROUP_LOOKUPS
                 ]:
                         found = await self.arr(
@@ -322,16 +355,22 @@ class MusicImporter:
                         "album/lookup", params={"term": source["title"]}
                 )
                 match = sole_album(source, candidates or [])
+                groups: list[dict[str, Any]] | None = []
                 if match is None:
                         groups = await self._groups(
                                 source["artist"], track_title or source["title"]
                         )
-                        holding = {g["foreignAlbumId"] for g in groups}
+                        holding = {g["foreignAlbumId"] for g in groups or []}
                         match = choose_album(source, candidates or [], holding)
                         if match is None and groups:
-                                match = await self._catalog_album(groups)
+                                match = await self._catalog_album(
+                                        source["artist"], groups
+                                )
                 if match is not None:
                         return await self._ensure_album(job, match), ""
+                if groups is None:
+                        msg = "MusicBrainz is temporarily unavailable"
+                        raise PreloadError(msg)
                 if not await self._artist_known(job, source["artist"]):
                         return None, MISSING_ARTIST
                 return None, NO_ALBUM

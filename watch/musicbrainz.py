@@ -7,8 +7,9 @@ returns the release groups that contain that recording, with their release
 types and track lists.
 
 The API allows one request per second and answers 429/503 without a
-descriptive User-Agent, so calls are spaced and retried, and any failure
-returns no groups: an import must never break because MusicBrainz is down.
+descriptive User-Agent, so calls are spaced and retried. A request that keeps
+failing raises `MusicBrainzError` instead of pretending there are no groups,
+so callers can defer the track and retry rather than record a wrong answer.
 """
 
 import asyncio
@@ -24,6 +25,10 @@ USER_AGENT = "Dogebot/1.0 ( https://github.com/RustyRaptor/doge_cogs )"
 SEARCH_URL = "https://musicbrainz.org/ws/2/recording"
 MIN_INTERVAL = 1.0
 RETRIES = 3
+
+
+class MusicBrainzError(RuntimeError):
+        """MusicBrainz stayed unreachable after every retry."""
 
 
 def _quoted(value: str) -> str:
@@ -160,6 +165,9 @@ class MusicBrainz:
                                         timeout=30,
                                 )
                         except httpx.HTTPError:
+                                if attempt + 1 == RETRIES:
+                                        msg = "MusicBrainz is unreachable"
+                                        raise MusicBrainzError(msg) from None
                                 await self._sleep(float(attempt + 1))
                                 continue
                         if reply.status_code == 200:  # noqa: PLR2004 (HTTP)
@@ -171,10 +179,14 @@ class MusicBrainz:
                                         return payload
                                 return {}
                         if reply.status_code in {429, 503}:
+                                if attempt + 1 == RETRIES:
+                                        msg = "MusicBrainz is rate limiting"
+                                        raise MusicBrainzError(msg)
                                 await self._sleep(float(attempt + 1))
                                 continue
                         return {}
-                return {}
+                msg = "MusicBrainz is unreachable"
+                raise MusicBrainzError(msg)
 
         async def release_groups(
                 self, artist: str, title: str

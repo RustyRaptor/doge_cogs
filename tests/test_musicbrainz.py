@@ -2,6 +2,8 @@
 
 from typing import Any, cast
 
+import pytest
+
 GROUP_SINGLE = {
         "id": "rg-single",
         "title": "Wake Me Up",
@@ -179,9 +181,9 @@ async def test_rate_limit_is_retried_then_succeeds() -> None:
         assert delays and delays[0] >= 1.0
 
 
-async def test_repeated_failure_degrades_to_no_groups() -> None:
-        """A MusicBrainz outage must not break the import."""
-        from watch.musicbrainz import MusicBrainz
+async def test_repeated_failure_is_reported_not_hidden() -> None:
+        """A lasting outage must not look like "no album exists"."""
+        from watch.musicbrainz import MusicBrainz, MusicBrainzError
 
         client = _Client([_Reply(503), _Reply(503), _Reply(503), _Reply(503)])
 
@@ -189,7 +191,8 @@ async def test_repeated_failure_degrades_to_no_groups() -> None:
                 return None
 
         mb = MusicBrainz(cast("Any", client), sleep=sleep, clock=lambda: 0.0)
-        assert await mb.release_groups("Avicii", "Wake Me Up") == []
+        with pytest.raises(MusicBrainzError):
+                await mb.release_groups("Avicii", "Wake Me Up")
 
 
 async def test_calls_are_spaced_by_one_second() -> None:
