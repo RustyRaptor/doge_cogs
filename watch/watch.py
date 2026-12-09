@@ -2160,7 +2160,10 @@ class Watch(commands.Cog):
                 """Release groups whose album or track credit matches."""
                 if not artist.strip() or not title.strip():
                         return []
-                key = f"2|{normalized(artist)}|{normalized(title)}"
+                # Bump the prefix when the match rule changes, so answers
+                # cached by an older rule (including failed lookups that once
+                # looked empty) are fetched again.
+                key = f"3|{normalized(artist)}|{normalized(title)}"
                 now = datetime.now(UTC).timestamp()
                 cache = await self.config.mb_track_albums()
                 entry = cache.get(key)
