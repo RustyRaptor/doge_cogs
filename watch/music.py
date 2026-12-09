@@ -67,10 +67,13 @@ def artist_credits(artist: str) -> set[str]:
 
 
 def appears_on(artist: str, album: dict[str, Any]) -> bool:
-        """Require the album to be credited to the Spotify artist."""
-        return normalized(
-                album.get("artist", {}).get("artistName", "")
-        ) in artist_credits(artist)
+        """Require a shared credited artist between the track and the album.
+
+        A collaboration album ("Azaleh & Lhasa") still counts for "Azaleh",
+        but an album by anyone else never does, even with the same title.
+        """
+        album_artist = (album.get("artist") or {}).get("artistName", "")
+        return bool(artist_credits(artist) & artist_credits(album_artist))
 
 
 # A track often resolves to several release groups: the single it was sold as

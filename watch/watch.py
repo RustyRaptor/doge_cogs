@@ -39,6 +39,7 @@ from .downloads import describe_downloads, normalized_title
 from .errors import PreloadError, PreloadRefusedError, SeasonError
 from .jellyfin import Jellyfin
 from .jobs import Jobs
+from .music import appears_on
 from .notify import completion_ping
 from .retention import SeasonPlan
 from .seasonal import SeasonManager
@@ -2092,17 +2093,26 @@ class Watch(commands.Cog):
                                 ),
                         )
                         return None
+                artist = discord.utils.escape_markdown(
+                        str(track.get("artist", ""))
+                )
                 albums: dict[str, dict[str, Any]] = {}
                 for album in candidates or []:
-                        if isinstance(album, dict) and album.get(
-                                "foreignAlbumId"
+                        if (
+                                isinstance(album, dict)
+                                and album.get("foreignAlbumId")
+                                and appears_on(
+                                        str(track.get("artist", "")), album
+                                )
                         ):
                                 albums.setdefault(
                                         album["foreignAlbumId"], album
                                 )
                 if not albums:
                         await ctx.send(
-                                f"Lidarr has no album match for **{title}**.",
+                                f"Lidarr has no album by **{artist}** for "
+                                f"**{title}**. The song stays in review; try "
+                                "YouTube or skip it.",
                                 allowed_mentions=(
                                         discord.AllowedMentions.none()
                                 ),

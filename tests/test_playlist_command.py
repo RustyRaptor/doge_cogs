@@ -1395,3 +1395,84 @@ async def test_resolve_only_touches_the_callers_imports(
         saved = (await cog.config.pending_jobs())[key]
         assert "review" in saved["tracks"][0]
         assert any("no songs" in text.lower() for text in ctx.texts)
+
+
+async def test_match_picker_only_offers_albums_by_the_track_artist(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch offering every same-titled album on MusicBrainz."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        track = {
+                "id": "7kRUsOsraSiY4fyDcu7Bnb",
+                "title": "Moonlight",
+                "artist": "Azaleh",
+                "duration": 200000,
+        }
+
+        async def lookup(kind: str, path: str, **_kwargs: object) -> object:
+                assert (kind, path) == ("music", "album/lookup")
+                return [
+                        {
+                                "foreignAlbumId": "other",
+                                "title": "Moonlight",
+                                "artist": {"artistName": "Someone Else"},
+                        },
+                        {
+                                "foreignAlbumId": "mine",
+                                "title": "Moonlight",
+                                "artist": {"artistName": "Azaleh"},
+                        },
+                ]
+
+        seen: dict[str, list[tuple[str, str]]] = {}
+
+        async def choose(
+                _ctx: object, _text: str, options: list[tuple[str, str]]
+        ) -> str:
+                seen["options"] = options
+                return "mine"
+
+        monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_download_choice", choose)
+        album = await cog._lidarr_album(cast("Any", ctx), track)
+        assert album is not None
+        assert album["foreignAlbumId"] == "mine"
+        assert [value for value, _ in seen["options"]] == ["mine"]
+        assert "Someone Else" not in " ".join(
+                label for _, label in seen["options"]
+        )
+
+
+async def test_match_picker_says_when_no_album_matches_the_artist(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch a dead end or wrong-artist albums when none match."""
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        track = {
+                "id": "7kRUsOsraSiY4fyDcu7Bnb",
+                "title": "Moonlight",
+                "artist": "Azaleh",
+                "duration": 200000,
+        }
+
+        async def lookup(*_args: object, **_kwargs: object) -> object:
+                return [
+                        {
+                                "foreignAlbumId": "other",
+                                "title": "Moonlight",
+                                "artist": {"artistName": "Someone Else"},
+                        }
+                ]
+
+        async def no_picker(*_args: object) -> str:
+                message = "the picker must not appear without an artist match"
+                raise AssertionError(message)
+
+        monkeypatch.setattr(cog, "_arr_call", lookup)
+        monkeypatch.setattr(cog, "_download_choice", no_picker)
+        album = await cog._lidarr_album(cast("Any", ctx), track)
+        assert album is None
+        assert any(
+                "no album" in text.lower() and "Azaleh" in text
+                for text in ctx.texts
+        )

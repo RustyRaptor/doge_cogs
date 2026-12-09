@@ -124,3 +124,12 @@ def test_audio_match_requires_unique_artist_title_and_length() -> None:
         )
         assert find_audio(track, items) is None
         assert find_audio({**track, "duration": 0}, items) is None
+
+
+def test_a_collaboration_album_credits_the_track_artist() -> None:
+        """Catch rejecting an album the artist shares with a collaborator."""
+        from watch.music import appears_on
+
+        album = {"artist": {"artistName": "Azaleh & Lhasa"}}
+        assert appears_on("Azaleh", album)
+        assert not appears_on("Someone Else", album)
