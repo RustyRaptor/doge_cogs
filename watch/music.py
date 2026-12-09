@@ -563,7 +563,7 @@ class MusicImporter:
                         return
                 albums = job.setdefault("albums", {})
                 for row in job["tracks"]:
-                        if row.get("resolved"):
+                        if row.get("resolved") or row.get("downloading"):
                                 continue
                         try:
                                 await self._resolve_row(job, row)

@@ -46,6 +46,7 @@ class Jobs:
                 self.config.register_user(playlist_links={})
                 self.active: set[str] = set()
                 self.notify_lock = asyncio.Lock()
+                self.mutation_lock = asyncio.Lock()
                 self.limiter = asyncio.Semaphore(3)
 
         async def register(
@@ -144,14 +145,29 @@ class Jobs:
         async def watch_loop(self) -> None:
                 """Resume stored work and check once per minute."""
                 await self.cog.bot.wait_until_red_ready()
+                await self.clear_downloading()
                 while True:
                         await self.tick()
                         await asyncio.sleep(60)
+
+        async def clear_downloading(self) -> None:
+                """Return downloads interrupted by a restart to review."""
+                async with self.config.pending_jobs() as jobs:
+                        for job in jobs.values():
+                                for row in job.get("tracks", []):
+                                        if row.pop("downloading", None):
+                                                row["review"] = (
+                                                        "YouTube download "
+                                                        "interrupted"
+                                                )
 
         async def _advance(self, key: str) -> None:
                 """Check one extant job and deliver a terminal result."""
                 job = (await self.config.pending_jobs()).get(key)
                 if not job or job.get("notified"):
+                        return
+                if any(row.get("downloading") for row in job.get("tracks", [])):
+                        # The download's own merge drives the next check.
                         return
                 if (
                         job["stage"]
@@ -245,6 +261,52 @@ class Jobs:
                         return target + text[len(source) :]
                 return text
 
+        async def _merge_row(
+                self,
+                key: str,
+                index: int,
+                fields: dict[str, Any],
+                *,
+                stage: str = "waiting",
+        ) -> dict[str, Any] | None:
+                """Apply one song's result to the freshest job record."""
+                async with self.mutation_lock:
+                        job = (await self.config.pending_jobs()).get(key)
+                        if not job or not 0 <= index < len(
+                                job.get("tracks", [])
+                        ):
+                                return None
+                        row = job["tracks"][index]
+                        row.update(fields)
+                        for field in ("review", "skipped"):
+                                if field not in fields:
+                                        row.pop(field, None)
+                        row.pop("attempts", None)
+                        row.pop("downloading", None)
+                        job["stage"] = stage
+                        job["notified"] = False
+                        job.pop("finished", None)
+                        if stage != "cancelled":
+                                job["created"] = datetime.now(UTC).timestamp()
+                        await self.save(key, job)
+                        return job
+
+        async def mark_downloading(self, key: str, index: int) -> bool:
+                """Take a reviewed song out of the queue while it downloads."""
+                async with self.mutation_lock:
+                        job = (await self.config.pending_jobs()).get(key)
+                        if not job or not 0 <= index < len(
+                                job.get("tracks", [])
+                        ):
+                                return False
+                        row = job["tracks"][index]
+                        row["downloading"] = True
+                        row.pop("review", None)
+                        row.pop("attempts", None)
+                        job["stage"] = "waiting"
+                        await self.save(key, job)
+                        return True
+
         async def fetch_youtube(self, key: str, index: int, url: str) -> None:
                 """Download one reviewed song from YouTube and attach it."""
                 job = (await self.config.pending_jobs()).get(key)
@@ -263,51 +325,51 @@ class Jobs:
                                 )
                                 target = self.jellyfin_path(str(path))
                                 await engine.jellyfin.scan([target])
-                                row.update(
-                                        youtube_path=target,
-                                        youtube_url=url,
-                                        resolved=False,
-                                )
-                                for field in ("review", "attempts", "skipped"):
-                                        row.pop(field, None)
-                                job["stage"] = "waiting"
-                                job["notified"] = False
-                                job.pop("finished", None)
-                                job["created"] = datetime.now(UTC).timestamp()
-                                await self.save(key, job)
-                                await self.run_once(key)
                 except PermissionError:
-                        job["stage"] = "cancelled"
-                        await self.save(key, job)
+                        await self._merge_row(key, index, {}, stage="cancelled")
                         return
                 except YoutubeError as exc:
-                        row.update(
-                                resolved=True,
-                                skipped=True,
-                                review="YouTube download failed",
+                        merged = await self._merge_row(
+                                key,
+                                index,
+                                {
+                                        "resolved": True,
+                                        "skipped": True,
+                                        "review": "YouTube download failed",
+                                },
                         )
-                        job["stage"] = "waiting"
-                        job["notified"] = False
-                        job.pop("finished", None)
-                        await self.save(key, job)
-                        await completion_ping(
-                                self.cog.bot,
-                                job.get("channel", 0),
-                                job["owner"],
-                                f"Couldn't fetch **{title}** from YouTube "
-                                f"({exc}). I skipped it for good.",
-                        )
+                        if merged is not None:
+                                await completion_ping(
+                                        self.cog.bot,
+                                        merged.get("channel", 0),
+                                        merged["owner"],
+                                        f"Couldn't fetch **{title}** from "
+                                        f"YouTube ({exc}). I skipped it for "
+                                        "good.",
+                                )
                         return
+                merged = await self._merge_row(
+                        key,
+                        index,
+                        {
+                                "youtube_path": target,
+                                "youtube_url": url,
+                                "resolved": False,
+                        },
+                )
+                if merged is None:
+                        return
+                await self.run_once(key)
                 await completion_ping(
                         self.cog.bot,
-                        job.get("channel", 0),
-                        job["owner"],
+                        merged.get("channel", 0),
+                        merged["owner"],
                         f"Fetched **{title}** from YouTube. It joins the "
                         "playlist once Jellyfin indexes it.",
                 )
 
-        async def skip(self, key: str, index: int) -> str:
-                """Leave one reviewed song out of an import permanently."""
+        async def _reviewed_job(self, key: str, index: int) -> dict[str, Any]:
+                """Return an extant job whose reviewed song index is valid."""
                 job = (await self.config.pending_jobs()).get(key)
                 if not job:
                         msg = "That playlist import no longer exists."
@@ -318,38 +380,36 @@ class Jobs:
                 if not 0 <= index < len(job.get("tracks", [])):
                         msg = "That reviewed song is no longer in the import."
                         raise PreloadError(msg)
-                row = job["tracks"][index]
-                async with self._importer(key, job) as engine:
-                        await engine.skip(job, row)
-                job["notified"] = False
-                job.pop("finished", None)
-                job["created"] = datetime.now(UTC).timestamp()
-                await self.save(key, job)
-                return str(row.get("title", "song"))
+                return job
+
+        async def skip(self, key: str, index: int) -> str:
+                """Leave one reviewed song out of an import permanently."""
+                async with self.mutation_lock:
+                        job = await self._reviewed_job(key, index)
+                        row = job["tracks"][index]
+                        async with self._importer(key, job) as engine:
+                                await engine.skip(job, row)
+                        job["notified"] = False
+                        job.pop("finished", None)
+                        job["created"] = datetime.now(UTC).timestamp()
+                        await self.save(key, job)
+                        return str(row.get("title", "song"))
 
         async def assign_album(
                 self, key: str, index: int, match: dict[str, Any]
         ) -> str:
                 """Monitor the chosen album and refresh the playlist."""
-                job = (await self.config.pending_jobs()).get(key)
-                if not job:
-                        msg = "That playlist import no longer exists."
-                        raise PreloadError(msg)
-                if job.get("mutation"):
-                        msg = "An earlier write needs owner verification."
-                        raise PreloadError(msg)
-                if not 0 <= index < len(job.get("tracks", [])):
-                        msg = "That reviewed song is no longer in the import."
-                        raise PreloadError(msg)
-                async with self._importer(key, job) as engine:
-                        await engine.assign_album(
-                                job, job["tracks"][index], match
-                        )
-                job["notified"] = False
-                job.pop("finished", None)
-                job["created"] = datetime.now(UTC).timestamp()
-                await self.save(key, job)
-                return str(match.get("title", "album"))
+                async with self.mutation_lock:
+                        job = await self._reviewed_job(key, index)
+                        async with self._importer(key, job) as engine:
+                                await engine.assign_album(
+                                        job, job["tracks"][index], match
+                                )
+                        job["notified"] = False
+                        job.pop("finished", None)
+                        job["created"] = datetime.now(UTC).timestamp()
+                        await self.save(key, job)
+                        return str(match.get("title", "album"))
 
         async def _media(self, key: str, job: dict[str, Any]) -> None:
                 """Check imported files rather than an empty queue."""

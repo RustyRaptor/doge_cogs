@@ -160,6 +160,18 @@ def pending_review(job: dict[str, Any]) -> list[int]:
         ]
 
 
+def track_state_summary(tracks: list[dict[str, Any]]) -> list[str]:
+        """Count skipped and in-flight songs for the status output."""
+        skipped = sum(1 for row in tracks if row.get("skipped"))
+        downloading = sum(1 for row in tracks if row.get("downloading"))
+        notes = []
+        if skipped:
+                notes.append(f"{skipped} song(s) skipped at your request.")
+        if downloading:
+                notes.append(f"{downloading} song(s) downloading from YouTube.")
+        return notes
+
+
 class OwnerView(discord.ui.View):
         """A view that only the user who ran the command can use."""
 
@@ -1756,11 +1768,18 @@ class Watch(commands.Cog):
                 url = await self._youtube_choice(ctx, jobs, track)
                 if url is None:
                         return False
+                if not await jobs.mark_downloading(key, index):
+                        await ctx.send(
+                                "That song is no longer in the import.",
+                                allowed_mentions=none,
+                        )
+                        return False
                 await ctx.send(
-                        f"Downloading **{title}** from YouTube...",
+                        f"Downloading **{title}** from YouTube in the "
+                        "background...",
                         allowed_mentions=none,
                 )
-                await jobs.fetch_youtube(key, index, url)
+                self._spawn(jobs.fetch_youtube(key, index, url))
                 return True
 
         async def _resolve_session(
@@ -1931,15 +1950,8 @@ class Watch(commands.Cog):
                                 for r in job["tracks"]
                                 if r.get("review") and not r.get("skipped")
                         ]
-                        skipped = sum(
-                                1 for r in job["tracks"] if r.get("skipped")
-                        )
                         lines.extend(review_summary(reviewed))
-                        if skipped:
-                                lines.append(
-                                        f"{skipped} song(s) skipped at your "
-                                        "request."
-                                )
+                        lines.extend(track_state_summary(job["tracks"]))
                         if job.get("mutation"):
                                 lines.append(
                                         "An earlier write needs owner "

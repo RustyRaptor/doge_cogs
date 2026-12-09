@@ -1621,3 +1621,92 @@ async def test_match_picker_looks_up_the_musicbrainz_album_title(
         assert album is not None
         assert album["foreignAlbumId"] == "rg-reflections"
         assert terms == ["Transcend TWO LANES", "Reflections TWO LANES"]
+
+
+async def test_resolve_youtube_does_not_block_the_next_decision(
+        playlist_command: CommandCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+        """Catch waiting for a YouTube download before the next card."""
+        import watch.jobs as job_module
+
+        cog, ctx, _edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        await cog.config.pending_jobs.set(
+                {key: _reviewed_job("Halo", "Policy")}
+        )
+        monkeypatch.setenv("PLAYLIST_YOUTUBE_DIR", "/yt")
+        monkeypatch.setenv(
+                "PLAYLIST_YOUTUBE_JELLYFIN_DIR",
+                "/mnt/MediaDisk/Music/YouTube Imports",
+        )
+        release = asyncio.Event()
+        second_card = asyncio.Event()
+        asked: list[str] = []
+        second = 2
+
+        async def ask(
+                _ctx: object,
+                _message: object,
+                _job: dict[str, Any],
+                track: dict[str, Any],
+                _position: int,
+                _total: int,
+        ) -> str:
+                asked.append(str(track["title"]))
+                if len(asked) == second:
+                        second_card.set()
+                        return "skip"
+                return "youtube"
+
+        async def pick(*_args: object) -> str:
+                return "https://youtu.be/dQw4w9WgXcQ"
+
+        class SlowYoutube:
+                def __init__(self, *_args: object, **_kwargs: object) -> None:
+                        pass
+
+                async def ready(self) -> str | None:
+                        return None
+
+                async def download(
+                        self, _url: str, _artist: str, _title: str
+                ) -> object:
+                        await release.wait()
+                        from pathlib import Path
+
+                        return Path("/yt/Depeche Mode/Halo.opus")
+
+        monkeypatch.setattr(job_module, "Youtube", SlowYoutube)
+        monkeypatch.setattr(cog, "_ask_track_action", ask)
+        monkeypatch.setattr(cog, "_youtube_choice", pick)
+        task = asyncio.create_task(Watch.playlist_resolve.callback(cog, ctx))
+        await asyncio.wait_for(second_card.wait(), timeout=3)
+        blocked = (await cog.config.pending_jobs())[key]
+        assert blocked["tracks"][0].get("downloading") is True
+        release.set()
+        await task
+        await asyncio.gather(*cog._pollers, return_exceptions=True)
+        saved = (await cog.config.pending_jobs())[key]
+        assert "downloading" not in saved["tracks"][0]
+        assert (
+                saved["tracks"][0]["youtube_url"]
+                == "https://youtu.be/dQw4w9WgXcQ"
+        )
+        assert saved["tracks"][1]["skipped"] is True
+
+
+async def test_interrupted_youtube_downloads_return_to_review(
+        playlist_command: CommandCase,
+) -> None:
+        """Catch a restart stranding a song that was mid-download."""
+        cog, _ctx, _edge, _channel, _bot = playlist_command
+        key = "1:playlist:7kRUsOsraSiY4fyDcu7Bnb"
+        job = _reviewed_job("Halo")
+        job["tracks"][0].pop("review")
+        job["tracks"][0]["downloading"] = True
+        await cog.config.pending_jobs.set({key: job})
+        await cog.background().clear_downloading()
+        saved = (await cog.config.pending_jobs())[key]
+        row = saved["tracks"][0]
+        assert "downloading" not in row
+        assert row["review"] == "YouTube download interrupted"
