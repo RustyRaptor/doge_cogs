@@ -18,7 +18,7 @@ from typing import Any
 
 import httpx
 
-from .music import artist_credits, normalized
+from .music import appears_on, normalized
 
 USER_AGENT = "Dogebot/1.0 ( https://github.com/RustyRaptor/doge_cogs )"
 SEARCH_URL = "https://musicbrainz.org/ws/2/recording"
@@ -29,6 +29,15 @@ RETRIES = 3
 def _quoted(value: str) -> str:
         """Escape a Lucene term the way MusicBrainz expects."""
         return value.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def _credit_name(credit_list: object) -> str:
+        """Return the first credited name from an artist-credit list."""
+        if isinstance(credit_list, list) and credit_list:
+                first = credit_list[0]
+                if isinstance(first, dict):
+                        return str(first.get("name") or "")
+        return ""
 
 
 def build_query(artist: str, title: str) -> dict[str, str]:
@@ -52,12 +61,13 @@ def parse_recordings(payload: dict[str, Any]) -> list[dict[str, Any]]:
                         group_id = meta.get("id")
                         if not isinstance(group_id, str) or not group_id:
                                 continue
-                        credited = release.get("artist-credit") or (
-                                recording.get("artist-credit") or []
+                        release_credit = _credit_name(
+                                release.get("artist-credit")
                         )
-                        name = ""
-                        if credited and isinstance(credited[0], dict):
-                                name = credited[0].get("name") or ""
+                        track_credit = _credit_name(
+                                recording.get("artist-credit")
+                        )
+                        name = release_credit or track_credit
                         primary = meta.get("primary-type") or ""
                         secondary = list(meta.get("secondary-types") or [])
                         row = groups.setdefault(
@@ -75,6 +85,7 @@ def parse_recordings(payload: dict[str, Any]) -> list[dict[str, Any]]:
                                         )
                                         or "",
                                         "artist": {"artistName": name},
+                                        "trackArtist": track_credit,
                                         "tracks": [],
                                 },
                         )
@@ -89,16 +100,8 @@ def parse_recordings(payload: dict[str, Any]) -> list[dict[str, Any]]:
 def credited_groups(
         groups: list[dict[str, Any]], artist: str
 ) -> list[dict[str, Any]]:
-        """Keep the release groups credited to the requested artist."""
-        allowed = artist_credits(artist)
-        return [
-                group
-                for group in groups
-                if normalized(
-                        str(group.get("artist", {}).get("artistName", ""))
-                )
-                in allowed
-        ]
+        """Keep groups whose album artist or track artist matches."""
+        return [group for group in groups if appears_on(artist, group)]
 
 
 def holds_track(

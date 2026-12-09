@@ -76,6 +76,7 @@ def test_recordings_become_one_row_per_release_group() -> None:
         assert single["secondaryTypes"] == []
         assert single["releaseDate"] == "2013-06-25"
         assert single["artist"] == {"artistName": "Avicii"}
+        assert single["trackArtist"] == "Avicii"
         assert single["tracks"] == ["Wake Me Up"]
         assert groups[1]["tracks"] == ["Wake Me Up (radio edit)"]
 
@@ -101,14 +102,26 @@ def test_a_track_title_match_ignores_case_and_punctuation() -> None:
         assert not holds_track(groups, "missing", "Wake Me Up")
 
 
-def test_only_release_groups_credited_to_the_artist_are_kept() -> None:
-        """Billboard compilations are never the target of a track request."""
+def test_a_track_credit_keeps_a_compilation_the_album_artist_does_not() -> None:
+        """Either the album artist or the track artist may match."""
         from watch.musicbrainz import credited_groups, parse_recordings
 
         groups = parse_recordings(PAYLOAD)
         groups[1]["artist"] = {"artistName": "Various Artists"}
         kept = credited_groups(groups, "Avicii")
-        assert [g["foreignAlbumId"] for g in kept] == ["rg-single"]
+        assert [g["foreignAlbumId"] for g in kept] == ["rg-single", "rg-comp"]
+
+
+def test_a_compilation_by_another_track_artist_is_dropped() -> None:
+        """An album by someone else never matches, even with the same title."""
+        from watch.musicbrainz import credited_groups, parse_recordings
+
+        groups = parse_recordings(PAYLOAD)
+        groups[0]["artist"] = {"artistName": "Various Artists"}
+        groups[0]["trackArtist"] = "Someone Else"
+        groups[1]["artist"] = {"artistName": "Various Artists"}
+        kept = credited_groups(groups, "Avicii")
+        assert [g["foreignAlbumId"] for g in kept] == ["rg-comp"]
 
 
 def test_a_featured_artist_credit_still_counts() -> None:

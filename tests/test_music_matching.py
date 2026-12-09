@@ -133,3 +133,21 @@ def test_a_collaboration_album_credits_the_track_artist() -> None:
         album = {"artist": {"artistName": "Azaleh & Lhasa"}}
         assert appears_on("Azaleh", album)
         assert not appears_on("Someone Else", album)
+
+
+def test_either_the_album_or_the_track_artist_may_match() -> None:
+        """A compilation may credit the album to Various Artists."""
+        from watch.music import appears_on
+
+        compilation = {
+                "artist": {"artistName": "Various Artists"},
+                "trackArtist": "Azaleh",
+        }
+        assert appears_on("Azaleh", compilation)
+        assert not appears_on(
+                "Azaleh",
+                {
+                        "artist": {"artistName": "Various Artists"},
+                        "trackArtist": "Someone Else",
+                },
+        )

@@ -67,13 +67,21 @@ def artist_credits(artist: str) -> set[str]:
 
 
 def appears_on(artist: str, album: dict[str, Any]) -> bool:
-        """Require a shared credited artist between the track and the album.
+        """Require the album artist *or* the track artist to match.
 
         A collaboration album ("Azaleh & Lhasa") still counts for "Azaleh",
-        but an album by anyone else never does, even with the same title.
+        and a compilation credited to "Various Artists" counts when the
+        recording itself is credited to "Azaleh". An album by anyone else
+        never does, even with the same title.
         """
-        album_artist = (album.get("artist") or {}).get("artistName", "")
-        return bool(artist_credits(artist) & artist_credits(album_artist))
+        wanted = artist_credits(artist)
+        if not wanted:
+                return False
+        credited = (
+                (album.get("artist") or {}).get("artistName", ""),
+                album.get("trackArtist", ""),
+        )
+        return any(artist_credits(name) & wanted for name in credited)
 
 
 # A track often resolves to several release groups: the single it was sold as
